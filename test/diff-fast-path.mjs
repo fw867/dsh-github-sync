@@ -255,6 +255,7 @@ console.log('\n=== the AI button reads the message over its route, body included
   console.log('box value:', JSON.stringify(box?.props?.value))
   ok('the subject and the body both fill the box',
     box?.props?.value === 'feat(ui): a box\n\n- read the tree', box?.props?.value)
+  ok('the box opens tall enough to show both', (box?.props?.rows ?? 0) >= 3, box?.props?.rows)
 }
 
 console.log(failed === 0 ? '\nRESULT: ALL CHECKS PASSED' : `\nRESULT: ${failed} FAILURE(S)`)

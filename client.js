@@ -666,7 +666,7 @@
      * so the menu states which revision it is running. Remove once the control
      * is settled.
      */
-    const BUILD = 'r60'
+    const BUILD = 'r64'
 
     const S = {
       wrap: { position: 'relative', display: 'inline-flex' },
@@ -747,7 +747,9 @@
       commitInput: {
         flex: '1 1 auto',
         minWidth: 0,
-        minHeight: 44,
+        // One line to begin with; the box grows with its content (see the fit
+        // effect), so an empty box is a single row rather than a two-line hole.
+        minHeight: 30,
         padding: '6px 8px',
         boxSizing: 'border-box',
         border: '0.5px solid var(--dsw-alias-border-l2)',
@@ -1422,6 +1424,15 @@
     const DIFF_ROUTE = 'github-sync/diff'
     const MESSAGE_ROUTE = 'github-sync/message'
 
+    /**
+     * The `/github` actions that can change the working tree.
+     *
+     * Their own refresh is part of the action, not a new round of changes, so the
+     * result they print is kept across it. Everything else — a probe, a read, a
+     * diff — leaves the tree alone and must not claim that exception.
+     */
+    const TREE_CHANGING = /^\/github (sync|commit|pull|push|switch|init|setup|clone|amend|undo|stage|unstage)\b/
+
     /** What the route last said about itself: unknown, ready, or missing. */
     let diffRouteState = 'unknown'
 
@@ -1797,7 +1808,7 @@
 .gsy-iconbtn svg { width: 14px; height: 14px; }
 .gsy-iconbtn:focus-visible, .gsy-ai:focus-visible { outline: 2px solid var(--dsw-alias-interactive-bg-hover-accent); outline-offset: -1px; }
 .gsy-commit-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 8px 4px; }
-.gsy-ai { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-brand-primary); cursor: pointer; }
+.gsy-ai { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; align-self: flex-start; width: 30px; height: 30px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-brand-primary); cursor: pointer; }
 .gsy-ai:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .gsy-ai:disabled { opacity: 0.45; cursor: default; background: transparent; }
 .gsy-check-row { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; cursor: pointer; }
@@ -2308,6 +2319,12 @@
       // what the next open displays, and it must not decide the menu's height.
       const [output, setOutput] = React.useState(null)
       const [failed, setFailed] = React.useState(false)
+      // Which change set the shown result belongs to. A result is dropped when
+      // the workspace moves on to a different set — see the effect below.
+      const outputSignature = React.useRef(null)
+      // Set by an action that changes the tree: the first change after it is that
+      // action's own refresh, adopted rather than treated as a new round.
+      const adoptNextSignature = React.useRef(false)
       const [url, setUrl] = React.useState('')
       const [probeError, setProbeError] = React.useState(null)
       // Paths the next commit should leave out. Kept as the exclusion set rather
@@ -2325,6 +2342,9 @@
       // controls appear only once there is something to say.
       const [message, setMessage] = React.useState('')
       const [generating, setGenerating] = React.useState(false)
+      // The message box grows with what it holds: a generated message is read and
+      // edited as a whole, not scrolled through two lines at a time.
+      const messageBoxRef = React.useRef(null)
       const [presetMarkers, setPresetMarkers] = React.useState(() => new Set())
       const [otherMarkers, setOtherMarkers] = React.useState('')
 
@@ -2333,6 +2353,18 @@
       // the namespace object identity changes.
       const remoteRef = React.useRef(remote)
       remoteRef.current = remote
+
+      // Fit the message box to its content after every change — typing, generating,
+      // or a marker rewriting the title — so the whole message is visible without
+      // dragging the handle. Bounded: past the bound the box scrolls, because a
+      // pasted novel must not take the panel.
+      React.useEffect(() => {
+        const node = messageBoxRef.current
+        if (node === null || node === undefined || typeof node.scrollHeight !== 'number') return
+        const borders = Math.max(node.offsetHeight - node.clientHeight, 0)
+        node.style.height = 'auto'
+        node.style.height = `${Math.min(Math.max(node.scrollHeight + borders, 30), 420)}px`
+      }, [message])
 
       // The dock can become available after this control has mounted; wake the
       // composer so its "Open in sidebar" entry and auto-open see the real
@@ -2367,6 +2399,10 @@
         // A command may change the tree, so a patch read before it is no longer
         // what the row would show. A probe is a read, and keeps them.
         if (options?.probe !== true) diffCache.clear()
+        // An action that changes the tree refreshes the list itself; that refresh
+        // must not be read as "the workspace moved on", or the result the action
+        // just produced would vanish before it was read.
+        if (options?.probe !== true && TREE_CHANGING.test(command)) adoptNextSignature.current = true
         // A background probe is one nobody asked for: it must not blank the state
         // line for the length of a `git status`, and it re-renders through the
         // probe revision instead of through `busy`.
@@ -2955,6 +2991,47 @@
       const nothingSelected = narrowing && selected.length === 0
       const fileSuffix = narrowing ? selected.map((entry) => ` --file "${entry[0]}"`).join('') : ''
 
+      /**
+       * The change set the panel is looking at, as one string.
+       *
+       * A result belongs to the set that produced it. Comparing these strings is
+       * what lets a stale block be dropped when the workspace moves on, without
+       * dropping the result an action just printed during its own refresh.
+       */
+      const changeSignature = named.map((entry) => `${entry[1]}:${entry[0]}`).join('\n')
+
+      // Stamp each result with the change set it was produced against. The stamp
+      // is taken once, when the result appears.
+      React.useEffect(() => {
+        if (output === null) {
+          outputSignature.current = null
+          adoptNextSignature.current = false
+          return
+        }
+        if (outputSignature.current === null) outputSignature.current = changeSignature
+      }, [output, changeSignature])
+
+      // The workspace moved on: a log from the previous round (or a patch read
+      // before the edit) is stale, and leaving it above the list squeezes the list
+      // for nothing. The first change after a tree-changing action is that action's
+      // own refresh, so it is adopted instead of clearing the result just printed.
+      React.useEffect(() => {
+        if (output === null) return
+        if (outputSignature.current === null) {
+          outputSignature.current = changeSignature
+          return
+        }
+        if (changeSignature === outputSignature.current) return
+        if (adoptNextSignature.current) {
+          adoptNextSignature.current = false
+          outputSignature.current = changeSignature
+          return
+        }
+        outputSignature.current = changeSignature
+        setOutput(null)
+        setFailed(false)
+      }, [changeSignature, output])
+
       /** Tick or untick one path for the next commit. */
       const togglePath = (path) => {
         setExcluded((current) => {
@@ -3211,6 +3288,10 @@
         ),
       )
 
+      // How tall the box opens before the fit effect measures it: one row per
+      // line, starting at the single row an empty box needs.
+      const messageRows = Math.min(Math.max(message.split('\n').length, 1), 18)
+
       // The message box appears only where a commit can be made, and the commit
       // controls appear only once it holds something to say.
       const commitBox = [
@@ -3219,9 +3300,10 @@
           { key: 'commit-box', style: S.commitField },
           React.createElement('textarea', {
             key: 'commit-message',
+            ref: messageBoxRef,
             style: S.commitInput,
             value: message,
-            rows: 2,
+            rows: messageRows,
             spellCheck: false,
             placeholder: t('commit.placeholder'),
             'aria-label': t('commit.placeholder'),

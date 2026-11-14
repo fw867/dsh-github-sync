@@ -101,11 +101,14 @@ The panel is the composer button's popup and the sidebar's GitHub tab at once:
   plugin's own stylesheet, which is installed when the plugin activates — not by
   whichever list happens to be drawn — so a workspace with no changes does not
   fall back to the host's default button chrome.
-- **Message box** — shown only while the workspace has changes. Type the commit
-  message, or press the **AI** button on its right to have one written: the Host
-  reads the working tree (tracked changes against `HEAD`, plus every new file as
-  the addition it is), asks the configured model, and fills the box with the
-  subject. Nothing is staged or committed by that request.
+- **Message box** — shown only while the workspace has changes. It starts at one
+  line and grows with its content — a generated subject and body are read without
+  scrolling, and the **AI** button beside it matches the box's height — up to a
+  bound, past which it scrolls. Type the commit message, or press the AI button to
+  have one written: the Host reads the working tree (tracked changes against
+  `HEAD`, plus every new file as the addition it is), asks the configured model,
+  and fills the box with the subject and the body. Nothing is staged or committed
+  by that request.
 - **Auto-rebase before push** and **Commit & push** — appear only once the
   message box holds a line, so a click on *Commit* is never a click that first has
   to decide what to say. The checkbox comes first, because it modifies the click
@@ -307,6 +310,7 @@ Each file is self-contained:
 | `test/commit-display.mjs` | A commit message is printed once, against real git: the step line names the provenance instead of quoting the message, git's `[branch sha] subject` echo keeps only the branch and id, a subject with no output block is still quoted, and an amend prints what it actually recorded — including the body a `--no-edit` amend kept |
 | `test/panel-refresh.mjs` | A panel that is on screen re-reads the workspace on its interval: one timer while it is visible, one probe per interval, no tick while the tab is hidden or a probe is in flight, and the timer is cleared when the panel closes |
 | `test/panel-styles.mjs` | The panel installs its own stylesheet on a clean workspace too — where neither the change tree nor a diff mounts — so the header's class-styled icon buttons keep their look, and a second draw adds no duplicate `<style>` |
+| `test/stale-output.mjs` | A result does not outlive its change set: a patch shown below the list is cleared when a refresh reports a different set, while a commit's own refresh (which empties the list) keeps the result it just printed |
 | `test/branch-rename.mjs` | A default branch renamed on the remote, against real git: the probe names the remote default and the remote-only branch, a refresh fetches while a plain probe reports the stale name, switching creates the tracking branch, the listing reports it, a push and a pull from the old branch refuse with the reason instead of recreating or relaying git's error — while naming the branch still publishes it |
 | `test/commit-markers.mjs` | The strip, against real git: the marker control decides, prose brackets survive, a selected marker is never doubled |
 | `test/markers.mjs` | The menu control: the chips and the field appear only once the box holds a message, ticking a chip writes the marker into the title and unticking takes it back out, nothing selected appends nothing, a ticked chip appends once, **Clear** empties both fields, and the panel's own "Will add:" line matches the command that is issued |
@@ -396,8 +400,17 @@ options, the CI markers, the branch list, and the actions are one body of code, 
 rule added for one surface is present in the other by construction. What differs is
 only what a popup needs and a pane does not: dismissal listeners, the height bound,
 clearing the last result when it closes (a pane stays open, so its result stays
-until the next action), and the sidebar item itself — a pane that offered to open a
-pane would be nonsense.
+until the workspace moves on), and the sidebar item itself — a pane that offered to
+open a pane would be nonsense.
+
+**A result belongs to the change set that produced it.** The panel stamps every
+result — an action's log, a patch shown below the list — with the change list at
+that moment, and clears it when a later probe reports a different set: a leftover
+block from the previous round would otherwise sit above the list and squeeze it
+for a result nobody asked to see again. The one change that is not a new round is
+an action's own refresh — a commit empties the list, a pull rewrites it — so the
+first change after a tree-changing command is adopted instead of clearing the
+result it just printed.
 
 The tab is registered the way DSH's own sidebar features register theirs:
 
