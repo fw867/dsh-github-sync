@@ -6,7 +6,7 @@ operation engine with three entry points:
 | Surface | Entry point |
 |---|---|
 | Agent tools | `github_clone` and `github_sync` |
-| Human command | `/github status\|changes\|diff\|stage\|unstage\|commit\|message\|amend\|undo\|branches\|switch\|delete-branch\|pull\|push\|sync\|clone <repo>\|init [url]\|setup <url>\|auth` |
+| Human command | `/github status\|changes\|diff\|stage\|unstage\|discard\|resolve\|commit\|message\|amend\|undo\|branches\|switch\|delete-branch\|pull\|push\|sync\|clone <repo>\|init [url]\|setup <url>\|auth` |
 | Composer UI | a **GitHub** button in the composer tool row that shows the branch and offers these actions |
 
 All three drive the same engine, so a button press, a slash command, and a model
@@ -321,6 +321,10 @@ Each file is self-contained:
 | `test/probes.mjs` | The command-row cost of each surface: one slim check on mount, one full check for the pane, and no second probe on a quick reopen |
 | `test/probe-merge.mjs` | A full request that arrives during a slim check is queued rather than dropped, the waiting surface is woken when it lands, the branch context survives a later slim answer, and a warm cache costs no probe |
 | `test/changes-tree.mjs` | The list's shape and the patch's row model, pure: a status code picks one badge and one tone, a chain compresses to `src/a`, directories sort before files and count their subtree, folding hides a subtree without losing its row, a repeated path counts once, a rename keeps its original path, a rewritten line pairs with its replacement (and only then is highlighted), split puts a rewrite on one row while a lone removal keeps one half, and a CRLF patch carries no carriage return into a row |
+| `test/discard.mjs` | Discarding one path against real git: a modified or staged file returns to `HEAD` with index and working tree both, a deletion is restored, a rename is undone on both ends, an untracked (or staged-new) file is removed, and an unresolved conflict, a missing commit and an unchanged path are refused with the reason |
+| `test/discard-ui.mjs` | The row's discard asks before it acts: the confirmation appears under that row, nothing runs until it is confirmed, the untracked wording says the file will be deleted, cancel runs nothing, the question clears when the path stops being listed, and the command carries the path |
+| `test/resolve-conflict.mjs` | A conflicted path resolved with the upstream version against real git: a modify/modify merge takes the upstream file and leaves the other conflict alone, a modify/delete conflict settles to the upstream absence, the merge can still be concluded, and a path that is not conflicted, a branch without an upstream, and an unknown path are refused |
+| `test/resolve-ui.mjs` | A conflicted row offers **Upstream** instead of Discard while an ordinary row keeps Discard; the upstream action asks first under the row, sends `/github resolve --file <path>` only on confirmation, and cancel sends nothing |
 | `test/untracked-diff.mjs` | A new file opens a patch against real git: a named untracked path is rendered as all-addition, a tracked modification keeps its ordinary patch, a staged review shows the index only (an untracked path has nothing in it), a whole-tree review stays `HEAD`-only, a binary new file is named, and the route's path guard refuses absolute, climbing and NUL-bearing paths |
 | `test/diff-route.mjs` | Both Host routes' contract: a good request reaches the engine with the session's workspace and the chosen directory, the answer is not cacheable, an untrusted request is refused before git, GET is 405, a missing session/path is 400, an unknown session is 404, a malformed body is 400, an engine failure is reported as a 500 rather than thrown, and the message route forwards only repository-relative paths, whole message included |
 | `test/diff-fast-path.mjs` | A click where no diff tab is available (a dock without resource tabs) reads the patch over the Host route (one POST, no command), the patch renders, and a route that answers 404 still falls back to `/github diff --file` |
@@ -807,7 +811,7 @@ and the list is folded into the directory tree the change actually has:
 | Row | Shows |
 |---|---|
 | Directory | A compressed chain (`src/client/changes`), how many changed files sit beneath it, and one checkbox that ticks the whole subtree |
-| File | The porcelain letter in its tone colour (`M` amber, `A`/`U` green, `D` red, `R`/`C` blue), the file name, and a **Diff** action revealed on hover |
+| File | The porcelain letter in its tone colour (`M` amber, `A`/`U` green, `D` red, `R`/`C` blue), the file name, and **Diff** plus **Discard** — or **Upstream** on a conflicted row — revealed on hover |
 | Rename | Both ends — `new.ts ← old.ts` — because "renamed" alone does not say what moved |
 
 A directory with no file of its own and exactly one subdirectory is compressed to
@@ -840,6 +844,31 @@ never reopens a subtree that was closed on purpose.
 
   It shows the change against `HEAD` — what committing that path as it stands
   would record — and falls back to the index in a repository with no commit yet.
+
+- **Discard** throws away one path's uncommitted changes, and it asks first. The
+  button reveals a confirmation **under that same row** — not at the top of the
+  panel, where a long list would hide it — and only the confirmation runs
+  `/github discard --file <path>`. What it restores is defined by the list: a row is
+  "what a commit would record", so a tracked path returns to `HEAD` with the index
+  and the working tree both (`git restore --source=HEAD --staged --worktree`), a
+  rename's original name comes back, and a path git does not track yet is
+  **deleted** — it has no `HEAD` version to return to, and the confirmation says so.
+  A conflicted row does not offer Discard at all (see **Upstream** below), and a
+  repository without a first commit is refused with the reason instead of guessed
+  at: there is nothing to restore to. The tool's `discard` action is the same
+  method, marked destructive so a model does not reach for it unprompted.
+
+- **Upstream** is the action a conflicted row offers instead of Discard. It takes
+  the file from the branch's upstream (`@{u}`) and writes it into the index and the
+  working tree, settling that path's conflict with the content the remote has. It
+  reads the upstream ref rather than `--ours`/`--theirs`, because a merge and a
+  rebase disagree about which side is which, and a path the upstream branch does not
+  contain settles to its **absence** — what taking the upstream version means in a
+  modify/delete conflict. The same two-click confirmation applies, the rest of the
+  merge or rebase is untouched, and the step says when the merge is still open, so
+  it is clear that a commit (or `/github commit`) concludes it. The tool's `resolve`
+  action is the same method; it refuses a path that is not conflicted, and a branch
+  that has no upstream at all.
 
 ### Reading a patch
 
@@ -936,6 +965,8 @@ The same shape is on both other surfaces:
 /github diff --staged                what is staged, not the whole change
 /github stage --file "lib/a.js" --file "lib/b.js"
 /github unstage --file "lib/a.js"
+/github discard --file "lib/a.js"    throw away that path's uncommitted changes
+/github resolve --file "lib/a.js"    settle that conflict with the upstream version
 /github commit --file "lib/a.js"     commit that path, and only it
 /github message --file "lib/a.js"    write a subject for that path, commit nothing
 ```
@@ -961,6 +992,21 @@ request was satisfied, there was simply nothing to record.
 `unstage` prefers `git restore --staged`, falls back to `git reset HEAD --` for
 git before 2.23, and to `git rm --cached` in a repository whose first commit does
 not exist yet.
+
+`discard` is the one path action that **loses work**, so it is named for what it
+does and the panel asks before sending it. A tracked path returns to `HEAD`
+(`git restore --source=HEAD --staged --worktree`, with `git checkout HEAD --` on git
+before 2.23), a rename's original name comes back with it, and a path git does not
+track yet is removed with `git clean -f`. A conflicted path is not discarded —
+`resolve` settles it with the upstream version instead, and a repository with no
+first commit is refused because there is nothing to restore to.
+
+`resolve` writes the file from `@{u}` into the index and the working tree, which
+settles that path's conflict with the content the remote has. It requires an
+unmerged path and an upstream branch, and a path the upstream branch lacks is
+removed — upstream's version of a file upstream does not have is its absence. The
+merge or rebase itself stays open: resolving files does not conclude it, and the
+step says so.
 
 ## Branches, amending, and undoing
 
@@ -1286,8 +1332,8 @@ retry is reported as `subject generated by the model on attempt 2`.
 
 | Argument | Meaning |
 |---|---|
-| `action` (required) | `status`, `changes`, `diff`, `stage`, `unstage`, `commit`, `amend`, `undo`, `branches`, `switch`, `delete-branch`, `pull`, `push`, `sync`, `init`, `setup`, or `auth`. |
-| `files` | Paths the action acts on. `commit`/`sync`/`amend` record exactly these and leave other staged changes staged; `stage`/`unstage` move them across the index; `diff` shows their patch. Omitted means everything. |
+| `action` (required) | `status`, `changes`, `diff`, `stage`, `unstage`, `discard`, `resolve`, `commit`, `amend`, `undo`, `branches`, `switch`, `delete-branch`, `pull`, `push`, `sync`, `init`, `setup`, or `auth`. |
+| `files` | Paths the action acts on. `commit`/`sync`/`amend` record exactly these and leave other staged changes staged; `stage`/`unstage` move them across the index; `discard` throws their changes away (destructive); `resolve` settles a conflict in them with the upstream version; `diff` shows their patch. Omitted means everything. |
 | `name` | Branch name for `switch` and `delete-branch`. |
 | `create` / `from` | For `switch`: create the branch, optionally starting at `from`. |
 | `force` | For `push`: `--force-with-lease` (never a bare `--force`). For `delete-branch`: delete an unmerged branch. |

@@ -96,6 +96,17 @@
       'changes.summary': '{total} changed · {staged} staged',
       'changes.truncated': 'showing the first {shown}; more paths changed',
       'changes.diff': 'Diff',
+      'changes.discard': 'Discard',
+      'changes.discardLabel': 'Discard the changes in {path}',
+      'changes.discardConfirm': 'Discard the changes in {path}? They cannot be recovered.',
+      'changes.deleteConfirm': 'Delete {path}? It is not tracked yet, so discarding removes the file.',
+      'changes.discardDo': 'Discard',
+      'changes.discardCancel': 'Cancel',
+      'changes.takeUpstream': 'Upstream',
+      'changes.takeUpstreamLabel': 'Resolve {path} with the upstream version',
+      'changes.takeUpstreamConfirm':
+        'Use the upstream version of {path} and resolve the conflict? Your side of this file is discarded.',
+      'changes.takeUpstreamDo': 'Use upstream',
       'changes.includeDir': 'Include every change under {path} in the next commit',
       'changes.expand': 'Expand {path}',
       'changes.collapse': 'Collapse {path}',
@@ -222,6 +233,16 @@
       'changes.summary': '共 {total} 项改动 · 已暂存 {staged}',
       'changes.truncated': '只显示前 {shown} 项，还有更多改动',
       'changes.diff': '差异',
+      'changes.discard': '撤销',
+      'changes.discardLabel': '撤销 {path} 的更改',
+      'changes.discardConfirm': '撤销 {path} 的更改？撤销后无法恢复。',
+      'changes.deleteConfirm': '删除 {path}？该文件尚未被跟踪，撤销会直接删除它。',
+      'changes.discardDo': '撤销更改',
+      'changes.discardCancel': '取消',
+      'changes.takeUpstream': '取上游',
+      'changes.takeUpstreamLabel': '用上游版本解决 {path} 的冲突',
+      'changes.takeUpstreamConfirm': '用上游版本覆盖 {path} 并解决冲突？该文件里你这一侧的修改会丢弃。',
+      'changes.takeUpstreamDo': '取上游版本',
       'changes.includeDir': '把 {path} 下的所有改动纳入下次提交',
       'changes.expand': '展开 {path}',
       'changes.collapse': '收起 {path}',
@@ -666,7 +687,7 @@
      * so the menu states which revision it is running. Remove once the control
      * is settled.
      */
-    const BUILD = 'r64'
+    const BUILD = 'r66'
 
     const S = {
       wrap: { position: 'relative', display: 'inline-flex' },
@@ -1431,7 +1452,7 @@
      * result they print is kept across it. Everything else — a probe, a read, a
      * diff — leaves the tree alone and must not claim that exception.
      */
-    const TREE_CHANGING = /^\/github (sync|commit|pull|push|switch|init|setup|clone|amend|undo|stage|unstage)\b/
+    const TREE_CHANGING = /^\/github (sync|commit|pull|push|switch|init|setup|clone|amend|undo|stage|unstage|discard|resolve)\b/
 
     /** What the route last said about itself: unknown, ready, or missing. */
     let diffRouteState = 'unknown'
@@ -1800,6 +1821,16 @@
 .gsy-hint { flex: 0 0 auto; padding: 0 5px; border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 16px; cursor: pointer; opacity: 0; transition: opacity 120ms ease; }
 .gsy-row:hover .gsy-hint, .gsy-row:focus-within .gsy-hint { opacity: 1; }
 .gsy-hint:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.gsy-hint-danger:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); color: var(--dsw-alias-state-error-primary); }
+.gsy-hint-brand:hover { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); color: var(--dsw-alias-brand-primary); }
+.gsy-confirm { display: flex; align-items: center; gap: 6px; padding: 2px 4px 4px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.gsy-confirm-text { flex: 1 1 auto; min-width: 0; }
+.gsy-confirm-do, .gsy-confirm-cancel { flex: 0 0 auto; padding: 0 8px; border-radius: 5px; font-size: 11px; line-height: 18px; background: transparent; cursor: pointer; }
+.gsy-confirm-do { border: 0.5px solid var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.gsy-confirm-do:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.gsy-confirm-cancel { border: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
+.gsy-confirm-cancel:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.gsy-confirm-do:disabled, .gsy-confirm-cancel:disabled { opacity: 0.5; cursor: default; }
 @media (hover: none) { .gsy-hint { opacity: 1; } }
 .gsy-head-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .gsy-iconbtn { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 27px; padding: 0 7px; box-sizing: border-box; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; text-decoration: none; }
@@ -2063,6 +2094,12 @@
       const disabled = props.disabled === true
       const excluded = props.excluded ?? new Set()
       const collapsed = props.collapsed ?? new Set()
+      // The one path whose row is asking a question — a discard, or (for a
+      // conflicted path) using the upstream version. Kept here so the confirmation
+      // can appear under the row it belongs to, even when the list is taller than
+      // the window and the row is the only context there is.
+      const pendingChange =
+        props.pendingChange !== null && typeof props.pendingChange === 'object' ? props.pendingChange : null
       const rows = flattenChangeTree(buildChangeTree(props.entries ?? []), collapsed)
 
       const openDiff = (path) => {
@@ -2167,8 +2204,86 @@
               },
               t('changes.diff'),
             ),
+            // A conflicted path is not discardable to HEAD — that would silently
+            // pick a side. Its one-click resolution is the upstream version of the
+            // file, which is the same content the remote has.
+            status.conflicted === true
+              ? React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'gsy-hint gsy-hint-brand',
+                    disabled: disabled || !selectable,
+                    title: selectable
+                      ? t('changes.takeUpstreamLabel', { path: node.path })
+                      : t('changes.unrepresentable'),
+                    onClick: () => props.onAskUpstream?.(node.path),
+                  },
+                  t('changes.takeUpstream'),
+                )
+              : React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'gsy-hint gsy-hint-danger',
+                    disabled: disabled || !selectable,
+                    title: selectable
+                      ? t('changes.discardLabel', { path: node.path })
+                      : t('changes.unrepresentable'),
+                    onClick: () => props.onAskDiscard?.(node.path),
+                  },
+                  t('changes.discard'),
+                ),
           ),
         )
+        // The confirmation sits directly under its row, not at the top of the
+        // panel: a long list would otherwise hide the question or push the answer
+        // far away from the file it is about.
+        if (pendingChange !== null && pendingChange.path === node.path) {
+          const upstream = pendingChange.kind === 'upstream'
+          rowChildren.push(
+            React.createElement(
+              'div',
+              {
+                key: `pending-${node.path}`,
+                className: 'gsy-confirm',
+                style: { paddingLeft: 24 + depth * 18 },
+              },
+              React.createElement(
+                'span',
+                { className: 'gsy-confirm-text' },
+                t(
+                  upstream
+                    ? 'changes.takeUpstreamConfirm'
+                    : status.untracked === true
+                      ? 'changes.deleteConfirm'
+                      : 'changes.discardConfirm',
+                  { path: node.path },
+                ),
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  className: 'gsy-confirm-do',
+                  disabled,
+                  onClick: () => props.onConfirmPending?.(node.path),
+                },
+                t(upstream ? 'changes.takeUpstreamDo' : 'changes.discardDo'),
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  className: 'gsy-confirm-cancel',
+                  disabled,
+                  onClick: () => props.onCancelPending?.(),
+                },
+                t('changes.discardCancel'),
+              ),
+            ),
+          )
+        }
       }
 
       return React.createElement('div', { className: 'gsy-tree' }, ...rowChildren)
@@ -2335,6 +2450,10 @@
       // refresh — the file list being re-read while it is browsed — never
       // reopens a subtree the reader closed on purpose.
       const [collapsedDirs, setCollapsedDirs] = React.useState(() => new Set())
+      // Which row is asking a question, and what the answer does: `discard` returns
+      // the file to HEAD, `upstream` resolves a conflict with the upstream version.
+      // Confirmation is per row and per click: both outcomes lose the local side.
+      const [pendingChange, setPendingChange] = React.useState(null)
       const [branchName, setBranchName] = React.useState('')
       // Whether the branch row is asking for a new name rather than listing.
       const [branchCreating, setBranchCreating] = React.useState(false)
@@ -2785,12 +2904,16 @@
 
       // The action result belongs to the interaction that produced it. Closing the
       // menu clears it, so the next open starts from the same place every time
-      // instead of showing what the previous visit printed. The sidebar pane is
-      // not a visit — it stays open — so its result stays until the next action.
+      // instead of showing what the previous visit printed. A half-answered
+      // discard or upstream resolution is the same kind of state: reopening the
+      // menu must not present its confirmation as if it had just been asked. The
+      // sidebar pane is not a visit — it stays open — so its result stays until the
+      // next action.
       React.useEffect(() => {
         if (surface === 'pane' || open) return
         setOutput(null)
         setFailed(false)
+        setPendingChange(null)
       }, [open, surface])
 
       // The diff the menu handed over, if this pane was opened for one. The
@@ -2999,6 +3122,29 @@
        * dropping the result an action just printed during its own refresh.
        */
       const changeSignature = named.map((entry) => `${entry[1]}:${entry[0]}`).join('\n')
+
+      // A pending question is about a path that is still changed. When the path
+      // stops being listed — the command landed, or a probe saw the file gone — the
+      // question is no longer about anything.
+      React.useEffect(() => {
+        if (pendingChange === null) return
+        if (!named.some((entry) => entry[0] === pendingChange.path)) setPendingChange(null)
+      }, [pendingChange, named])
+
+      /**
+       * Run the confirmation the row is showing.
+       *
+       * The path and the action travel from the row; the pending state is cleared
+       * before the command so the question cannot be asked twice or answered
+       * against another file after a refresh.
+       */
+      const confirmPending = (path) => {
+        const kind = pendingChange?.kind === 'upstream' ? 'upstream' : 'discard'
+        setPendingChange(null)
+        if (typeof path !== 'string' || path.length === 0) return
+        const verb = kind === 'upstream' ? 'resolve' : 'discard'
+        void run(`/github ${verb} --file "${path}"${dirSuffix(sessionId)}`).then(() => refresh())
+      }
 
       // Stamp each result with the change set it was produced against. The stamp
       // is taken once, when the result appears.
@@ -3412,6 +3558,13 @@
                 onPrefetchDiff: (path) => {
                   void prefetchDiff(sessionId, path)
                 },
+                // Both outcomes take two clicks: the row's button asks, its own
+                // confirmation below the row answers.
+                pendingChange,
+                onAskDiscard: (path) => setPendingChange({ path, kind: 'discard' }),
+                onAskUpstream: (path) => setPendingChange({ path, kind: 'upstream' }),
+                onConfirmPending: confirmPending,
+                onCancelPending: () => setPendingChange(null),
               }),
               ...(probe?.changesTruncated === true
                 ? [React.createElement('div', { key: 'changes-more', style: S.hint }, t('changes.truncated', { shown: named.length }))]
