@@ -1574,6 +1574,32 @@
       return body.message
     }
 
+    /**
+     * Read a message written by a `/github message` command as `{ subject, body? }`.
+     *
+     * The Host route answers the object; the command answers the message as text —
+     * the subject, a blank line, then the body when the model wrote one. A JSON
+     * answer is still accepted first, because a Host whose command prints the
+     * object costs one parse to keep working.
+     */
+    function suggestionOf(answer) {
+      const text = typeof answer === 'string' ? answer.trim() : ''
+      if (text.length === 0) return undefined
+      if (text.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(text)
+          if (parsed !== null && typeof parsed === 'object') return parsed
+        } catch {
+          // Not JSON after all: fall through to the text form.
+        }
+      }
+      const cut = text.indexOf('\n\n')
+      const subject = (cut === -1 ? text : text.slice(0, cut)).trim()
+      if (subject.length === 0) return undefined
+      const body = cut === -1 ? '' : text.slice(cut + 2).trim()
+      return body.length === 0 ? { subject } : { subject, body }
+    }
+
     /** Read one row's patch before it is clicked; a hover is free to fail. */
     async function prefetchDiff(sessionId, path) {
       if (sessionId === undefined || diffRouteState === 'missing') return
@@ -2461,6 +2487,10 @@
       // controls appear only once there is something to say.
       const [message, setMessage] = React.useState('')
       const [generating, setGenerating] = React.useState(false)
+      // Why the last AI request produced no message. The panel's log sits below a
+      // change list that can be long, so the reason is also kept here: it belongs
+      // beside the button that asked, not at the bottom of the panel.
+      const [messageError, setMessageError] = React.useState(null)
       // The message box grows with what it holds: a generated message is read and
       // edited as a whole, not scrolled through two lines at a time.
       const messageBoxRef = React.useRef(null)
@@ -3381,28 +3411,31 @@
       const generateMessage = async () => {
         if (disabled || generating) return
         setGenerating(true)
+        setMessageError(null)
         try {
           const dir = targetChoice.get(sessionId) ?? null
           const files = selected.map((entry) => entry[0])
           let suggestion = await requestHostMessage({ sessionId, dir, files })
           if (suggestion === undefined) {
             const result = await run(`/github message${dirSuffix(sessionId)}${fileSuffix}`, { quiet: true })
-            const answer = typeof result?.text === 'string' ? result.text.trim() : ''
-            try {
-              suggestion = answer.length === 0 ? undefined : JSON.parse(answer)
-            } catch {
-              suggestion = undefined
-            }
+            suggestion = suggestionOf(result?.text)
             if (suggestion === undefined) {
+              const reason =
+                typeof result?.failure === 'string' && result.failure.length > 0
+                  ? result.failure
+                  : t('commit.aiEmpty')
               setFailed(true)
-              setOutput(result?.failure ?? t('commit.aiEmpty'))
+              setOutput(reason)
+              setMessageError(reason)
               return
             }
           }
           const subject = typeof suggestion?.subject === 'string' ? suggestion.subject.trim() : ''
           if (subject.length === 0) {
+            const reason = t('commit.aiEmpty')
             setFailed(true)
-            setOutput(t('commit.aiEmpty'))
+            setOutput(reason)
+            setMessageError(reason)
             return
           }
           const body = typeof suggestion?.body === 'string' ? suggestion.body.trim() : ''
@@ -3468,6 +3501,18 @@
           aiButton,
         ),
       ]
+
+      // A model request that produced no message states why beside the box: the
+      // panel's log can be far below the button in a long change list, which is
+      // how a refused generation used to look like nothing happened at all.
+      const messageErrorLine =
+        messageError === null
+          ? null
+          : React.createElement(
+              'div',
+              { key: 'message-error', role: 'alert', style: style(S.hint, S.outputError) },
+              messageError,
+            )
 
       // The markers a pipeline reads. They stay beside the message that carries
       // them, and the panel states what will be appended before the click.
@@ -4125,6 +4170,7 @@
         // The message box, its markers, and the controls that appear once the box
         // holds something to say. Offered only where a commit can be made.
         probeError === null && isRepo && named.length > 0 ? commitBox : null,
+        probeError === null && isRepo && named.length > 0 ? messageErrorLine : null,
         // The markers describe a title: without one there is nothing to append to,
         // so the chips and their field appear only once the box holds a message.
         probeError === null && isRepo && named.length > 0 && messageText.length > 0 ? markerControls : null,
@@ -4177,7 +4223,7 @@
               ),
             )
           : null,
-        output === null
+        output === null || output === messageError
           ? null
           : (() => {
               // A patch gets the readable treatment; everything else — a log, an

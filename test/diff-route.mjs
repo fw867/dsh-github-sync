@@ -83,7 +83,8 @@ function harness({ rejection, cwd = '/repo', text = 'PATCH' } = {}) {
 /** Send one payload through the registered route. */
 async function send(route, payload, options) {
   const res = response()
-  await route.handler(request({ body: JSON.stringify(payload), ...options }), res)
+  const { peer, ...requestOptions } = options ?? {}
+  await route.handler(request({ body: JSON.stringify(payload), ...requestOptions }), res, peer)
   await new Promise((resolve) => setImmediate(resolve))
   return { res, json: res.body === '' ? undefined : JSON.parse(res.body) }
 }
@@ -190,6 +191,76 @@ console.log('\n=== the message route asks the engine for a message, fenced the s
 
   const unknown = await send(ctx.route, { sessionId: 'nope' })
   ok('an unknown session is 404', unknown.res.status === 404, unknown.res)
+}
+
+console.log('\n=== a Host that admits in the web server fences by the admitted Peer ===')
+{
+  const calls = []
+  const ctx = {
+    effect: (cb) => {
+      cb()
+      return () => {}
+    },
+    webServer: { register(route) { ctx.route = route; return () => {} } },
+    // A later Host: `requestRejection` is gone, the web server admits the request,
+    // and the handler is handed the Peer that admission produced.
+    connection: { admit: () => ({}) },
+    sessions: { get: (id) => (id === 's1' ? { header: { cwd: '/repo' } } : undefined) },
+  }
+  registerDiffRoute(ctx, { async diffText(options) { calls.push(options); return 'PATCH' } })
+  ok('the route asks the web server for an owner', ctx.route?.auth === 'required', ctx.route?.auth)
+
+  const owner = await send(ctx.route, { sessionId: 's1', path: 'a.ts' }, { peer: { principal: { kind: 'owner' } } })
+  ok('an owner reads the patch', owner.res.status === 200 && owner.json?.text === 'PATCH', owner.json)
+  ok('the engine is reached for an owner', calls.length === 1, calls.length)
+
+  const stranger = await send(ctx.route, { sessionId: 's1', path: 'a.ts' }, { peer: { principal: { kind: 'guest' } } })
+  ok('another principal is refused', stranger.res.status === 403, stranger.res)
+  const anonymous = await send(ctx.route, { sessionId: 's1', path: 'a.ts' })
+  ok('a missing Peer is refused', anonymous.res.status === 403, anonymous.res)
+  ok('neither refusal reached the engine', calls.length === 1, calls.length)
+}
+
+console.log('\n=== the message route follows the same seam ===')
+{
+  const calls = []
+  const ctx = {
+    effect: (cb) => {
+      cb()
+      return () => {}
+    },
+    webServer: { register(route) { ctx.route = route; return () => {} } },
+    connection: { admit: () => ({}) },
+    sessions: { get: (id) => (id === 's1' ? { header: { cwd: '/repo' } } : undefined) },
+  }
+  registerMessageRoute(ctx, {
+    async suggestMessage(options) {
+      calls.push(options)
+      return { subject: 'feat: one' }
+    },
+  })
+  ok('the message route asks for an owner too', ctx.route?.auth === 'required', ctx.route?.auth)
+  const owner = await send(ctx.route, { sessionId: 's1' }, { peer: { principal: { kind: 'owner' } } })
+  ok('an owner gets the message', owner.res.status === 200 && owner.json?.message?.subject === 'feat: one', owner.json)
+  const anonymous = await send(ctx.route, { sessionId: 's1' })
+  ok('no Peer, no message', anonymous.res.status === 403 && calls.length === 1, anonymous.res)
+}
+
+console.log('\n=== a Host with no admission seam registers no route ===')
+{
+  let registered = 0
+  const ctx = {
+    effect: (cb) => {
+      cb()
+      return () => {}
+    },
+    webServer: { register() { registered += 1; return () => {} } },
+    connection: {},
+    sessions: { get: () => undefined },
+  }
+  const disposers = [registerDiffRoute(ctx, {}), registerMessageRoute(ctx, {})]
+  ok('neither route is registered', registered === 0, registered)
+  ok('both refuse quietly', disposers.every((dispose) => typeof dispose === 'function'), disposers)
 }
 
 console.log(failed === 0 ? '\nRESULT: ALL CHECKS PASSED' : `\nRESULT: ${failed} FAILURE(S)`)
